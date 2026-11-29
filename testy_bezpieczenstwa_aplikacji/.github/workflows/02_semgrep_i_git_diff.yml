@@ -1,0 +1,64 @@
+# ==============================================================================
+# .github/workflows/02_semgrep_i_git_diff.yml
+# ==============================================================================
+# Większy test SAST (Semgrep) z bazą porównawczą Git na GitHub Actions.
+# Generuje raport JSON i SARIF; w publicznych repozytoriach SARIF może zasilać
+# bezpośrednio zakładkę Security -> Code scanning alerts na GitHubie.
+# ==============================================================================
+
+name: 02 - Semgrep SAST + Git Baseline (GitHub)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  semgrep-sast:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Pobranie pełnej historii Git (fetch-depth = 0)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Konfiguracja Pythona 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalacja Semgrep
+        run: pip install -r requirements-semgrep.txt
+
+      - name: Skan Semgrep + Git baseline
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ -n "${PR_BASE_SHA:-}" ]]; then
+            export BASE_REF="$PR_BASE_SHA"
+          fi
+          bash scripts/test_semgrep_z_gitem.sh
+
+      - name: Wysłanie SARIF do GitHub Code Scanning (opcjonalne)
+        if: always() && hashFiles('raporty/semgrep.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: raporty/semgrep.sarif
+
+      - name: Zapisanie artefaktów Semgrep
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raporty-semgrep-github-${{ github.run_number }}
+          path: raporty/
+          retention-days: 14

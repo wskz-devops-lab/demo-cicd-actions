@@ -1,0 +1,170 @@
+# ==============================================================================
+# .github/workflows/05_cd_main_distroless_release.yml
+# ==============================================================================
+# WZORZEC PRZEMYSŁOWY: Potok CD Produkcyjny (TYLKO na gałęzi `main` po scaleniu PR z `dev`)
+#   - NIE powtarza testów jednostkowych ani SAST (wykonanych już na `dev`).
+#   - Buduje produkcyjne obrazy Distroless (Google Distroless Python + Chainguard Nginx),
+#   - Skanuje gotowe obrazy w Trivy Image (0 HIGH/CRITICAL),
+#   - Publikuje obrazy w rejestrze kontenerów (`:<short_sha>` oraz `:latest`),
+#   - Wdraża po SSH (klucz kodowany w Base64 + wymuszone polecenie w authorized_keys),
+#   - Wysyła raport wdrożenia (🚀 sukces / 🚨 alarm) do Zulipa (wątek: "produkcja").
+# ==============================================================================
+
+name: 05 - CD Produkcja (Distroless Build, Registry & Auto-Deploy)
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  publish-and-deploy:
+    name: 1. Build Distroless, Trivy Image Gate & Deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REGISTRY: ghcr.io
+      IMAGE_BACKEND: ghcr.io/${{ github.repository_owner }}/devsecops-demo-backend
+      IMAGE_FRONTEND: ghcr.io/${{ github.repository_owner }}/devsecops-demo-frontend
+    steps:
+      - name: Pobranie kodu produkcyjnego
+        uses: actions/checkout@v4
+
+      - name: Pobranie binarki Trivy (z kontrolą SHA-256)
+        run: |
+          mkdir -p raporty
+          bash scripts/install-ci-tools.sh trivy
+
+      - name: Budowanie produkcyjnych obrazów Distroless (Backend + Frontend)
+        run: |
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+
+          docker build -f docker/backend.Distroless.Dockerfile \
+            -t "${IMAGE_BACKEND}:${SHORT_SHA}" \
+            -t "${IMAGE_BACKEND}:latest" .
+
+          docker build -f docker/frontend.Chainguard.Dockerfile \
+            -t "${IMAGE_FRONTEND}:${SHORT_SHA}" \
+            -t "${IMAGE_FRONTEND}:latest" .
+
+          docker images --format "table {{.Repository}}:{{.Tag}}\t{{.Size}}" \
+            | grep -E "REPOSITORY|devsecops-demo-" | tee raporty/image-sizes.txt
+
+      - name: Skanowanie zbudowanych obrazów Distroless (Trivy Image Gate)
+        run: |
+          .tools/bin/trivy image --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 \
+            "${IMAGE_BACKEND}:${SHORT_SHA}" | tee raporty/trivy-image-backend.txt
+          .tools/bin/trivy image --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 \
+            "${IMAGE_FRONTEND}:${SHORT_SHA}" | tee raporty/trivy-image-frontend.txt
+
+      - name: Publikacja obrazów w rejestrze kontenerów (GHCR / Forgejo Registry)
+        if: ${{ secrets.REGISTRY_TOKEN != '' }}
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          printf "%s" "$REGISTRY_TOKEN" | docker login "$REGISTRY" -u "${{ github.actor }}" --password-stdin
+          docker push "${IMAGE_BACKEND}:${SHORT_SHA}"
+          docker push "${IMAGE_BACKEND}:latest"
+          docker push "${IMAGE_FRONTEND}:${SHORT_SHA}"
+          docker push "${IMAGE_FRONTEND}:latest"
+          docker logout "$REGISTRY"
+
+      - name: Automatyczne wdrożenie po SSH (klucz kodowany w Base64 -> deploy-app.sh)
+        if: ${{ secrets.DEPLOY_SSH_KEY_B64 != '' && secrets.DEPLOY_HOST != '' }}
+        env:
+          DEPLOY_SSH_KEY_B64: ${{ secrets.DEPLOY_SSH_KEY_B64 }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          # Klucz prywatny kodujemy w Base64 w sekretach CI, aby uniknąć uszkodzenia znaków nowej linii OpenSSH
+          printf "%s" "$DEPLOY_SSH_KEY_B64" | base64 -d > ~/.ssh/deploy_ed25519
+          chmod 600 ~/.ssh/deploy_ed25519
+          printf "%s\n" "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/deploy_ed25519 \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "root@${DEPLOY_HOST}" "${SHORT_SHA}"
+
+          rm -rf ~/.ssh
+
+      - name: Zapisanie raportów obrazów produkcyjnych jako artefaktów
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raporty-release-${{ github.run_number }}-${{ env.SHORT_SHA }}
+          path: raporty/
+          retention-days: 30
+
+  notify-zulip-prod:
+    name: 2. Powiadomienie Zulip (produkcja)
+    runs-on: ubuntu-latest
+    needs: [publish-and-deploy]
+    if: always()
+    steps:
+      - name: Wysłanie statusu wydania produkcyjnego do Zulipa
+        env:
+          ZULIP_SITE: ${{ secrets.ZULIP_SITE || 'https://zullip.zarnecki.org' }}
+          ZULIP_STREAM: ${{ secrets.ZULIP_STREAM || 'projekty-cicd' }}
+          ZULIP_BOT_EMAIL: ${{ secrets.ZULIP_BOT_EMAIL }}
+          ZULIP_BOT_API_KEY: ${{ secrets.ZULIP_BOT_API_KEY }}
+          DEPLOY_RESULT: ${{ needs.publish-and-deploy.result }}
+          GIT_SHA: ${{ github.sha }}
+          REPO_NAME: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          RUN_ID: ${{ github.run_id }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, base64, urllib.request, urllib.parse
+
+          email = os.environ.get("ZULIP_BOT_EMAIL", "").strip()
+          key = os.environ.get("ZULIP_BOT_API_KEY", "").strip()
+          if not (email and key):
+              raise SystemExit(0)
+
+          res = os.environ.get("DEPLOY_RESULT", "unknown")
+          short_sha = os.environ.get("GIT_SHA", "")[:7]
+          repo = os.environ.get("REPO_NAME", "wskz-devops-lab/demo-cicd-actions")
+          server = os.environ.get("SERVER_URL", "https://github.com").rstrip("/")
+          run_id = os.environ.get("RUN_ID", "")
+          actor = os.environ.get("ACTOR", "student")
+          run_url = f"{server}/{repo}/actions/runs/{run_id}"
+
+          if res == "success":
+              content = (
+                  f"🚀 **Wdrożono nową wersję produkcyjną** (tag: `{short_sha}`)\n\n"
+                  "- **Obrazy Distroless:** zbudowane i zweryfikowane przez Trivy Image (0 HIGH/CRITICAL)\n"
+                  "- **Serwer docelowy:** kontenery zaktualizowane i w stanie `healthy`\n"
+                  f"- 🔗 [Logi wydania]({run_url}) *(wdrożył: `{actor}`)*"
+              )
+          else:
+              content = (
+                  f"🚨 **ALARM WDROŻENIA PRODUKCYJNEGO (`{short_sha}` — status: `{res}`)**\n\n"
+                  "- Etap budowy, skanu obrazu lub przełączenia kontenerów zakończył się błędem.\n"
+                  "- Poprzednia działająca wersja jest chroniona mechanizmem auto-rollbacku.\n"
+                  f"- 🔗 [Sprawdź natychmiast logi]({run_url}) *(wywołał: `{actor}`)*"
+              )
+
+          site = os.environ.get("ZULIP_SITE", "https://zullip.zarnecki.org").rstrip("/")
+          stream = os.environ.get("ZULIP_STREAM", "projekty-cicd")
+          data = urllib.parse.urlencode({
+              "type": "stream",
+              "to": stream,
+              "topic": "produkcja",
+              "content": content,
+          }).encode()
+          auth = base64.b64encode(f"{email}:{key}".encode()).decode()
+          req = urllib.request.Request(
+              f"{site}/api/v1/messages",
+              data=data,
+              headers={"Authorization": f"Basic {auth}"},
+              method="POST",
+          )
+          urllib.request.urlopen(req, timeout=10).read()
+          PYEOF

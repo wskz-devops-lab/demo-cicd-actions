@@ -1,0 +1,1 @@
+# Pakiet backend aplikacji demonstracyjnej.

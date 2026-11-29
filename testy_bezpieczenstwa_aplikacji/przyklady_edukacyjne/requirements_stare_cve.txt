@@ -1,0 +1,11 @@
+# ==============================================================================
+# Przykładowy plik z przestarzałymi bibliotekami do ćwiczeń z SCA (Trivy / pip-audit)
+# ==============================================================================
+# Celowo nie instaluję tego pliku w głównym środowisku aplikacji.
+# Możesz go wskazać w ręcznym teście (`trivy fs przyklady_edukacyjne/` albo
+# `pip-audit -r przyklady_edukacyjne/requirements_stare_cve.txt`), aby zobaczyć
+# na żywo, jak skaner natychmiast raportuje stare podatności HIGH / CRITICAL.
+# ==============================================================================
+
+pyyaml==5.3.1
+requests==2.19.1

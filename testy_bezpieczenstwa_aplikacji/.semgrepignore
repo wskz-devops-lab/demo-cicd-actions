@@ -1,0 +1,6 @@
+# Wykluczam środowiska wirtualne, pobrane narzędzia i katalogi wyjściowe ze skanowania Semgrep
+.venv/
+.venv-semgrep/
+.tools/
+raporty/
+dane/

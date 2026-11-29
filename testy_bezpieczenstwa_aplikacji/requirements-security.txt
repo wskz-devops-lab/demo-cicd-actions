@@ -1,0 +1,19 @@
+# ==============================================================================
+# requirements-security.txt — Lekkie narzędzia testów bezpieczeństwa w Pythonie
+# ==============================================================================
+# Przygotowałem ten plik do instalacji obok naszej aplikacji FastAPI w `.venv`:
+# - pytest      -> testy funkcjonalne oraz regresyjne testy bezpieczeństwa API
+# - bandit      -> klasyczny skaner SAST szukający typowych pułapek w Pythonie
+# - ruff        -> błyskawiczny linter z regułami bezpieczeństwa (seria S)
+# - pip-audit   -> audyt znanych luk CVE w pakietach z PyPI (baza PyPA / OSV)
+#
+# Uwaga praktyczna: ciężkiego analizatora Semgrep celowo NIE mieszam tutaj
+# z FastAPI — zobacz `requirements-semgrep.txt`, żeby uniknąć konfliktów wersji
+# bibliotek przejściowych (np. opentelemetry-api).
+# ==============================================================================
+
+-r backend/requirements.txt
+pytest==9.2.0
+bandit==1.9.4
+ruff==0.17.6
+pip-audit==2.10.1

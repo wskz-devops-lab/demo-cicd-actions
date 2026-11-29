@@ -1,0 +1,110 @@
+# ==============================================================================
+# .github/workflows/06_rollback_production.yml
+# ==============================================================================
+# Ręczny Rollback / Wdrożenie wybranej wersji obrazu z rejestru na serwer docelowy.
+# Uruchamiany z przycisku "Run workflow" w zakładce Actions:
+#   Podaj tag obrazu z zakładki Packages (np. 7-znakowy hash commita albo 'latest'),
+#   a serwer produkcyjny w kilka sekund przełączy się na wskazaną wersję bez buildu!
+# ==============================================================================
+
+name: 06 - Production Rollback / Manual Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Tag obrazu z rejestru Packages (7-znakowy SHA commita lub 'latest')"
+        required: true
+        default: "latest"
+        type: string
+
+jobs:
+  rollback-deploy:
+    name: Switch Production to Tag (${{ inputs.image_tag }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Walidacja formatu tagu i przełączenie wersji na serwerze
+        env:
+          TARGET_TAG: ${{ inputs.image_tag }}
+          DEPLOY_SSH_KEY_B64: ${{ secrets.DEPLOY_SSH_KEY_B64 }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          if [[ ! "$TARGET_TAG" =~ ^[0-9a-f]{7,40}$ && "$TARGET_TAG" != "latest" ]]; then
+            echo "::error::Nieprawidłowy tag obrazu: $TARGET_TAG (dozwolony 7-40 znakowy SHA hex lub 'latest')"
+            exit 1
+          fi
+
+          if [[ -z "${DEPLOY_SSH_KEY_B64:-}" || -z "${DEPLOY_HOST:-}" ]]; then
+            echo "[TRYB DEMO] Tag '$TARGET_TAG' przeszedł walidację regex. (Ustaw DEPLOY_SSH_KEY_B64 i DEPLOY_HOST, aby wykonać przełączenie po SSH)."
+            exit 0
+          fi
+
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf "%s" "$DEPLOY_SSH_KEY_B64" | base64 -d > ~/.ssh/deploy_ed25519 && chmod 600 ~/.ssh/deploy_ed25519
+          printf "%s\n" "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/deploy_ed25519 \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "root@${DEPLOY_HOST}" "${TARGET_TAG}"
+
+          rm -rf ~/.ssh
+
+  notify-zulip-rollback:
+    name: Powiadomienie Zulip (produkcja)
+    runs-on: ubuntu-latest
+    needs: [rollback-deploy]
+    if: always()
+    steps:
+      - name: Raport przełączenia wersji na Zulip
+        env:
+          ZULIP_SITE: ${{ secrets.ZULIP_SITE || 'https://zullip.zarnecki.org' }}
+          ZULIP_STREAM: ${{ secrets.ZULIP_STREAM || 'projekty-cicd' }}
+          ZULIP_BOT_EMAIL: ${{ secrets.ZULIP_BOT_EMAIL }}
+          ZULIP_BOT_API_KEY: ${{ secrets.ZULIP_BOT_API_KEY }}
+          ROLLBACK_RESULT: ${{ needs.rollback-deploy.result }}
+          TARGET_TAG: ${{ inputs.image_tag }}
+          REPO_NAME: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          RUN_ID: ${{ github.run_id }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, base64, urllib.request, urllib.parse
+
+          email = os.environ.get("ZULIP_BOT_EMAIL", "").strip()
+          key = os.environ.get("ZULIP_BOT_API_KEY", "").strip()
+          if not (email and key):
+              raise SystemExit(0)
+
+          res = os.environ.get("ROLLBACK_RESULT", "unknown")
+          tag = os.environ.get("TARGET_TAG", "latest")
+          repo = os.environ.get("REPO_NAME", "wskz-devops-lab/demo-cicd-actions")
+          server = os.environ.get("SERVER_URL", "https://github.com").rstrip("/")
+          run_id = os.environ.get("RUN_ID", "")
+          actor = os.environ.get("ACTOR", "student")
+          run_url = f"{server}/{repo}/actions/runs/{run_id}"
+
+          if res == "success":
+              content = f"⏪ **Ręczne przełączenie / Rollback produkcji** na tag `{tag}` zakończone sukcesem (`healthy`). [Logi Run]({run_url}) *(wykonał: `{actor}`)*"
+          else:
+              content = f"🚨 **Nieudany ręczny Rollback produkcji** na tag `{tag}` (`{res}`). [Sprawdź logi]({run_url}) *(wykonał: `{actor}`)*"
+
+          site = os.environ.get("ZULIP_SITE", "https://zullip.zarnecki.org").rstrip("/")
+          stream = os.environ.get("ZULIP_STREAM", "projekty-cicd")
+          data = urllib.parse.urlencode({
+              "type": "stream",
+              "to": stream,
+              "topic": "produkcja",
+              "content": content,
+          }).encode()
+          auth = base64.b64encode(f"{email}:{key}".encode()).decode()
+          req = urllib.request.Request(
+              f"{site}/api/v1/messages",
+              data=data,
+              headers={"Authorization": f"Basic {auth}"},
+              method="POST",
+          )
+          urllib.request.urlopen(req, timeout=10).read()
+          PYEOF

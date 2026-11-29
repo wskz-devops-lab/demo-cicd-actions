@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# scripts/deploy-production-host.sh.example
+# Wzorcowy skrypt wdrożeniowy instalowany na serwerze docelowym (np. LXC 101)
+# jako /usr/local/bin/deploy-app.sh i wywoływany przez wymuszony klucz SSH
+# w ~/.ssh/authorized_keys:
+#
+# command="/usr/local/bin/deploy-app.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ssh-ed25519 AAAA... runner@ci
+#
+# Dzięki temu nawet w razie wycieku klucza SSH z CI, atakujący nie uzyska
+# interaktywnej powłoki na serwerze produkcyjnym — może jedynie podać 7-znakowy
+# tag obrazu z rejestru kontenerów.
+# ==============================================================================
+set -euo pipefail
+
+APP_DIR="/opt/devsecops-app"
+STATE_FILE="$APP_DIR/.last_working_tag"
+TARGET_TAG="${SSH_ORIGINAL_COMMAND:-${1:-latest}}"
+
+# 1. Rygorystyczna walidacja argumentu (ochrona przed Command Injection)
+if [[ ! "$TARGET_TAG" =~ ^[0-9a-f]{7,40}$ && "$TARGET_TAG" != "latest" ]]; then
+  echo "[BŁĄD] Niedozwolony tag obrazu: '$TARGET_TAG'" >&2
+  exit 1
+fi
+
+cd "$APP_DIR"
+PREV_TAG="latest"
+if [[ -f "$STATE_FILE" ]]; then
+  PREV_TAG="$(cat "$STATE_FILE")"
+fi
+
+echo "[DEPLOY] Aktualizacja środowiska produkcyjnego: $PREV_TAG -> $TARGET_TAG"
+export IMAGE_TAG="$TARGET_TAG"
+
+# 2. Pobranie gotowych, przeskanowanych przez Trivy obrazów Distroless z rejestru
+#    (Serwer produkcyjny NIE kompiluje kodu i NIE przechowuje źródeł!)
+docker compose pull
+
+# 3. Podmiana kontenerów
+docker compose up -d --remove-orphans
+
+# 4. Weryfikacja Healthchecka po wdrożeniu (6 prób co 3 sekundy)
+HEALTH_OK=0
+for i in {1..6}; do
+  sleep 3
+  if curl -fsS http://127.0.0.1:8080/api/health >/dev/null 2>&1; then
+    HEALTH_OK=1
+    break
+  fi
+  echo "[DEPLOY] Oczekiwanie na healthcheck ($i/6)..."
+done
+
+if [[ "$HEALTH_OK" -eq 1 ]]; then
+  echo "$TARGET_TAG" > "$STATE_FILE"
+  echo "[SUKCES] Wersja $TARGET_TAG działa poprawnie (healthy)."
+  exit 0
+fi
+
+# 5. Automatyczny Rollback w razie awarii nowej wersji
+echo "[ALARM] Nowa wersja ($TARGET_TAG) nie przeszła testu zdrowia! Uruchamiam AUTO-ROLLBACK do: $PREV_TAG" >&2
+export IMAGE_TAG="$PREV_TAG"
+docker compose up -d --remove-orphans
+exit 1

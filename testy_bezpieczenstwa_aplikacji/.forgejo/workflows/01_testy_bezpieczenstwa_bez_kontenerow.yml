@@ -1,0 +1,65 @@
+# ==============================================================================
+# .forgejo/workflows/01_testy_bezpieczenstwa_bez_kontenerow.yml
+# ==============================================================================
+# Napisałem ten workflow specjalnie pod własnego runnera Forgejo (`linux-amd64`),
+# czyli obraz Debian Bookworm uruchamiany u mnie na serwerze w Podmanie.
+#
+# Co tu robimy i dlaczego bez kontenerów:
+# - Runner działa już w lekkim kontenerze roboczym, więc nie potrzebuje demona
+#   Dockera w środku (zero problemów z uprawnieniami Docker-in-Docker).
+# - Uruchamiamy ten sam skrypt `scripts/uruchom_testy_podstawowe.sh`, co lokalnie:
+#   pytest, Ruff (-S), Bandit, pip-audit, Trivy FS (binarka SHA-256), test JS + DAST.
+# ==============================================================================
+
+name: 01 - Podstawowe testy bezpieczeństwa (Forgejo)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      strict_demo:
+        description: "Czy zatrzymać pipeline na celowych błędach w plikach demo (0 lub 1)"
+        required: false
+        default: "0"
+        type: string
+
+jobs:
+  bezpieczenstwo-bez-dockera:
+    runs-on: linux-amd64
+
+    steps:
+      - name: Pobranie kodu (Checkout)
+        uses: actions/checkout@v4
+
+      - name: Przygotowanie Pythona, venv i narzędzi systemowych
+        run: |
+          if ! command -v python3 >/dev/null 2>&1 || ! python3 -m ensurepip --version >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-venv python3-pip curl ca-certificates git >/dev/null
+          fi
+          python3 -m venv .venv
+          .venv/bin/pip install --retries 5 --timeout 30 -q -r requirements-security.txt
+
+      - name: Pobranie binarki Trivy z kontrolą SHA-256
+        run: bash scripts/pobierz_trivy.sh
+
+      - name: Podstawowe testy bez kontenerów (pytest, Ruff, Bandit, pip-audit, Trivy FS, JS)
+        env:
+          STRICT_DEMO: ${{ github.event.inputs.strict_demo || '0' }}
+        run: bash scripts/uruchom_testy_podstawowe.sh
+
+      - name: Test dynamiczny DAST po HTTP (bez Dockera)
+        run: .venv/bin/python scripts/test_dast_lokalny.py
+
+      - name: Zapisanie raportów jako artefaktów Forgejo
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: raporty-podstawowe-forgejo-${{ github.run_number }}
+          path: raporty/
+          retention-days: 7

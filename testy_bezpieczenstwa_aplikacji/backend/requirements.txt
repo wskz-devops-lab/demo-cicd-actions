@@ -1,0 +1,14 @@
+# ==============================================================================
+# backend/requirements.txt — Zależności uruchomieniowe naszej aplikacji FastAPI
+# ==============================================================================
+# Celowo trzymam wersje przypięte (`==`) osobno od narzędzi audytowych z pliku
+# requirements-security.txt, żeby kontener produkcyjny nie zawierał ciężkich
+# skanerów (Bandit, Semgrep), a jedynie to, czego aplikacja potrzebuje do pracy.
+# Przypięte wersje zostały sprawdzone przez `pip-audit` (brak znanych luk CVE).
+# ==============================================================================
+
+fastapi==0.165.0
+starlette==1.10.0
+uvicorn[standard]==0.54.0
+pyyaml==6.0.4
+httpx==0.29.0

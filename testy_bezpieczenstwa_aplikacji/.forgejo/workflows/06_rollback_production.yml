@@ -1,0 +1,53 @@
+# ==============================================================================
+# .forgejo/workflows/06_rollback_production.yml
+# ==============================================================================
+# Ręczny Rollback / Wdrożenie wybranej wersji obrazu z rejestru Forgejo
+# wyzwalane przyciskiem "Run workflow" w zakładce Actions.
+# ==============================================================================
+
+name: 06 - Production Rollback / Manual Deploy (Forgejo)
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Tag obrazu z zakładki Packages (7-znakowy SHA commita lub 'latest')"
+        required: true
+        default: "latest"
+        type: string
+
+jobs:
+  rollback-deploy:
+    name: Switch Production to Tag (${{ inputs.image_tag }})
+    runs-on: linux-amd64
+    steps:
+      - name: Walidacja tagu i przełączenie wersji na serwerze docelowym
+        env:
+          TARGET_TAG: ${{ inputs.image_tag }}
+          DEPLOY_SSH_KEY_B64: ${{ secrets.DEPLOY_SSH_KEY_B64 }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          if [[ ! "$TARGET_TAG" =~ ^[0-9a-f]{7,40}$ && "$TARGET_TAG" != "latest" ]]; then
+            echo "::error::Nieprawidłowy tag obrazu: $TARGET_TAG (dozwolony 7-40 znakowy SHA hex lub 'latest')"
+            exit 1
+          fi
+
+          if [[ -z "${DEPLOY_SSH_KEY_B64:-}" || -z "${DEPLOY_HOST:-}" ]]; then
+            echo "[TRYB DEMO] Tag '$TARGET_TAG' przeszedł walidację regex."
+            exit 0
+          fi
+
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-client >/dev/null
+
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf "%s" "$DEPLOY_SSH_KEY_B64" | base64 -d > ~/.ssh/deploy_ed25519 && chmod 600 ~/.ssh/deploy_ed25519
+          printf "%s\n" "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/deploy_ed25519 \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "root@${DEPLOY_HOST}" "${TARGET_TAG}"
+
+          rm -rf ~/.ssh

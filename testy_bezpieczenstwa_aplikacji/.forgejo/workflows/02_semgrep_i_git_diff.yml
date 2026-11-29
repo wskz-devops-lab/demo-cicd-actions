@@ -1,0 +1,57 @@
+# ==============================================================================
+# .forgejo/workflows/02_semgrep_i_git_diff.yml
+# ==============================================================================
+# Większy test SAST (Semgrep) z wykorzystaniem historii Gita na Forgejo Runner.
+#
+# Zwróć uwagę na opcję `fetch-depth: 0` w actions/checkout:
+# domyślnie CI pobiera tylko ostatni commit (`depth: 1`), przez co Git nie wie,
+# co zmieniło się względem gałęzi bazowej! Z `fetch-depth: 0` Semgrep porówna
+# aktualny commit z bazą (`--baseline-commit`) i zatrzyma tylko NOWE luki.
+# ==============================================================================
+
+name: 02 - Semgrep SAST + Git Baseline (Forgejo)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  semgrep-sast:
+    runs-on: linux-amd64
+
+    steps:
+      - name: Pobranie pełnej historii Git (fetch-depth = 0)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Instalacja Semgrep w izolowanym .venv
+        run: |
+          if ! command -v python3 >/dev/null 2>&1 || ! python3 -m ensurepip --version >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-venv python3-pip git >/dev/null
+          fi
+          python3 -m venv .venv-semgrep
+          .venv-semgrep/bin/pip install --retries 5 --timeout 30 -q -r requirements-semgrep.txt
+
+      - name: Uruchomienie Semgrep z własnymi regułami i analizą Git diff
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ -n "${PR_BASE_SHA:-}" ]]; then
+            export BASE_REF="$PR_BASE_SHA"
+          fi
+          bash scripts/test_semgrep_z_gitem.sh
+
+      - name: Wysłanie raportów JSON i SARIF jako artefaktów
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: raporty-semgrep-forgejo-${{ github.run_number }}
+          path: raporty/
+          retention-days: 14

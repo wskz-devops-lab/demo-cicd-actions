@@ -26,19 +26,19 @@ GitHub udostępnia darmowe maszyny wirtualne w chmurze (`ubuntu-latest`), więc 
 
 ---
 
-## 2. Forgejo Actions / Codeberg (własny serwer lub Codeberg)
+## 2. Forgejo Actions (własny serwer laboratoryjny koła)
 
-Forgejo (oraz oparty na nim Codeberg) ma składnię YAML niemal identyczną z GitHub Actions, ale działa na **Twoich własnych runnerach** (np. nasz kontener `CT 100` na Proxmoxie) albo na publicznych runnerach Codeberga.
+Forgejo ma składnię YAML niemal identyczną z GitHub Actions, ale działa na **naszych własnych runnerach** (np. kontener `CT 100` na klastrze Proxmox VE koła).
 
 ### Co przygotować w repozytorium (pliki):
 1. Utwórz katalog `.forgejo/workflows/` i wrzuć do niego plik YAML (np. [`.forgejo/workflows/ci.yml`](./.forgejo/workflows/ci.yml)).  
    *(Wskazówka: Forgejo potrafi też czytać `.github/workflows/`, ale własny katalog `.forgejo/workflows/` pozwala mieć osobną konfigurację runnera niż na GitHubie).*
 2. Dopasuj etykietę `runs-on:` do swojego runnera:
    - Na serwerze koła (`CT 100` z Podmanem): `runs-on: linux-amd64`
-   - Na Codeberg (jeśli używasz publicznego runnera): `runs-on: docker`
+   - Na lokalnym runnerze Dockerowym: `runs-on: docker`
 3. **Uwaga na lekkie kontenery:** własny runner często startuje w minimalnym obrazie (np. `node:22-bookworm`), w którym nie ma `python3` ani `pytest` — dlatego w kroku `run:` doinstalowujemy je przez `apt-get` (zobacz [`.forgejo/workflows/ci.yml`](./.forgejo/workflows/ci.yml)).
 
-### Co wyklikać w panelu Forgejo (`dev.zarnecki.org` / `codeberg.org`):
+### Co wyklikać w panelu Forgejo (`dev.zarnecki.org`):
 1. **Włącz Actions w repozytorium:**  
    **Ustawienia repozytorium → Actions → Włącz (Enable)** *(jeśli zakładka Actions nie jest widoczna)*.
 2. **Sprawdź, czy runner jest Online:**  

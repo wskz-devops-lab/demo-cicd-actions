@@ -1,0 +1,95 @@
+# ==============================================================================
+# .semgrep/reguly_kursu.yml — Własne reguły SAST (AST) dla FastAPI i Frontendu JS
+# ==============================================================================
+# Napisałem ten zestaw reguł lokalnych specjalnie pod nasze zajęcia z dwóch powodów:
+# 1. Pokazuje Ci, jak łatwo dopisać własną regułę firmową pod styl swojego projektu.
+# 2. Działa w 100% deterministycznie i OFFLINE (bez konieczności zakładania konta
+#    w chmurze Semgrep), a dzięki analizie drzewa składniowego (AST) rozumie
+#    kod znacznie lepiej niż zwykły `grep` (nie myli komentarzy ani nazw zmiennych).
+# ==============================================================================
+
+rules:
+  - id: kurs-fastapi-sql-fstring
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Wykryłem przekazanie sformatowanego ciągu f-string ($QUERY) jako treści
+      zapytania SQL do `execute()`. Użyj zapytań parametryzowanych z `?`,
+      tak jak w `backend/app/main.py`, aby uniemożliwić atak SQL Injection.
+    metadata:
+      category: security
+      cwe: "CWE-89: SQL Injection"
+    pattern-sources:
+      - pattern: f"...{$X}..."
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $CONN.execute($QUERY)
+              - pattern: $CONN.execute($QUERY, $PARAMS)
+          - focus-metavariable: $QUERY
+
+  - id: kurs-python-subprocess-shell
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Użycie `shell=True` w module subprocess otwiera drogę do wstrzyknięcia
+      poleceń systemu operacyjnego (Command Injection). Przekazuj argumenty jako listę!
+    metadata:
+      category: security
+      cwe: "CWE-78: OS Command Injection"
+    pattern: subprocess.$FUNC(..., shell=True, ...)
+
+  - id: kurs-python-yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Niebezpieczna deserializacja YAML (`Loader=yaml.Loader`). Zawsze używaj
+      `yaml.safe_load(...)`, żeby złośliwy plik nie wykonał kodu Pythona.
+    metadata:
+      category: security
+      cwe: "CWE-502: Deserialization of Untrusted Data"
+    pattern-either:
+      - pattern: yaml.load($DATA, Loader=yaml.Loader)
+      - pattern: yaml.load($DATA, Loader=yaml.UnsafeLoader)
+      - pattern: yaml.load($DATA)
+
+  - id: kurs-python-weak-md5
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Algorytm MD5 jest kryptograficznie złamany i zbyt szybki do ochrony haseł.
+      Do haseł stosuj Argon2id/scrypt, a do sum kontrolnych SHA-256 lub parametr usedforsecurity=False.
+    metadata:
+      category: security
+      cwe: "CWE-327: Use of a Broken or Risky Cryptographic Algorithm"
+    pattern: hashlib.md5(...)
+
+  - id: kurs-python-hardcoded-secret
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Wykryłem tajny token/hasło zapisane na sztywno w kodzie źródłowym.
+      Przenieś tę wartość do zmiennej środowiskowej (`os.environ.get(...)`).
+    metadata:
+      category: security
+      cwe: "CWE-798: Use of Hard-coded Credentials"
+    patterns:
+      - pattern: $VAR = "$SECRET"
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i).*(SECRET|TOKEN|PASSWORD|HASLO|API_KEY)$
+      - metavariable-regex:
+          metavariable: $SECRET
+          regex: .{12,}
+
+  - id: kurs-js-innerhtml-xss
+    languages: [javascript]
+    severity: ERROR
+    message: >-
+      Przypisanie do `.innerHTML` interpretuje dane jako kod HTML/JS i grozi
+      atakiem DOM XSS. Użyj bezpiecznego `.textContent` (tak jak w frontend/app.js).
+    metadata:
+      category: security
+      cwe: "CWE-79: Cross-site Scripting (DOM XSS)"
+    pattern: $ELEM.innerHTML = $VAL

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# .githooks/pre-commit — Lokalna kontrola Git przed wykonaniem commita
+# ==============================================================================
+# Napisałem ten hook po to, żebyś zobaczył, jak Git pomaga PRZED wysłaniem kodu
+# na serwer Forgejo lub GitHuba. Zamiast czekać kilka minut na czerwony wynik w CI,
+# uruchamiam błyskawicznie Ruffa i własne reguły Semgrepa tylko na plikach, które
+# właśnie dodałeś do poczekalni (`git diff --cached`).
+#
+# Aktywacja w repozytorium: ./scripts/zainstaluj_hook_git.sh
+# ==============================================================================
+
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+cd "$ROOT_DIR"
+
+PYTHON_BIN="python3"
+if [[ -x "$ROOT_DIR/.venv/bin/python" ]]; then
+  PYTHON_BIN="$ROOT_DIR/.venv/bin/python"
+fi
+
+SEMGREP_BIN="semgrep"
+if [[ -x "$ROOT_DIR/.venv-semgrep/bin/semgrep" ]]; then
+  SEMGREP_BIN="$ROOT_DIR/.venv-semgrep/bin/semgrep"
+elif [[ -x "$ROOT_DIR/.venv/bin/semgrep" ]]; then
+  SEMGREP_BIN="$ROOT_DIR/.venv/bin/semgrep"
+fi
+
+ZMIENIONE_PY=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.py$' || true)
+ZMIENIONE_KOD=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.(py|js)$' || true)
+
+if [[ -n "$ZMIENIONE_PY" ]] && "$PYTHON_BIN" -m ruff --version >/dev/null 2>&1; then
+  echo "[pre-commit] Sprawdzam zmodyfikowane pliki Pythona przez Ruff..."
+  # Celowo wykluczam pliki dydaktyczne demo z twardej blokady hooka
+  CZYSTE_PY=$(echo "$ZMIENIONE_PY" | grep -v "podatny_modul_demo.py" || true)
+  if [[ -n "$CZYSTE_PY" ]]; then
+    # shellcheck disable=SC2086
+    "$PYTHON_BIN" -m ruff check $CZYSTE_PY
+  fi
+fi
+
+if [[ -n "$ZMIENIONE_KOD" ]] && command -v "$SEMGREP_BIN" >/dev/null 2>&1; then
+  CZYSTE_KOD=$(echo "$ZMIENIONE_KOD" | grep -vE "podatny_modul_demo\.py|podatny_fragment_demo\.js" || true)
+  if [[ -n "$CZYSTE_KOD" ]]; then
+    echo "[pre-commit] Sprawdzam zmodyfikowane pliki regułami Semgrep..."
+    # shellcheck disable=SC2086
+    "$SEMGREP_BIN" scan --config .semgrep/reguly_kursu.yml --metrics=off --error $CZYSTE_KOD
+  fi
+fi
+
+echo "[pre-commit] OK — kontrola przed commitem zakończona sukcesem."

@@ -1,0 +1,60 @@
+# ==============================================================================
+# .forgejo/workflows/03_docker_dast_manual.yml
+# ==============================================================================
+# Ręcznie wyzwalany workflow demonstrujący środowisko Docker Compose + DAST.
+#
+# Dlaczego ustawiłem tutaj tylko `workflow_dispatch` zamiast automatycznego `push`:
+# Lekki runner Podman (`linux-amd64`) bez gniazda Dockera (Docker socket) nie może
+# podnosić kolejnych kontenerów w środku (Docker-in-Docker wymaga specjalnego runnera).
+# Dlatego najpierw sprawdzamy dostępność demona, pokazując w praktyce różnicę
+# między testami bezkontenerowymi (workflow 01 i 02) a kontenerowymi.
+# ==============================================================================
+
+name: 03 - Środowisko Docker Compose + DAST (Forgejo Ręczny)
+
+on:
+  workflow_dispatch:
+    inputs:
+      with_zap:
+        description: "Czy uruchomić także pełny skan OWASP ZAP (trwa dłużej)"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  docker-stack-dast:
+    runs-on: linux-amd64
+
+    steps:
+      - name: Pobranie kodu
+        uses: actions/checkout@v4
+
+      - name: Weryfikacja dostępu do Dockera i uruchomienie pełnego stosu
+        env:
+          WITH_ZAP: ${{ github.event.inputs.with_zap }}
+        run: |
+          if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+            echo "[INFO] Ten runner Forgejo działa w izolowanym kontenerze bez gniazda Dockera."
+            echo "[INFO] To świetny przykład na zajęcia: podstawowe testy i Semgrep (01 i 02)"
+            echo "[INFO] działają tutaj bez problemu, natomiast Docker Compose testujemy lokalnie"
+            echo "[INFO] albo na runnerze z udostępnionym gniazdem Docker / GitHub ubuntu-latest."
+            exit 0
+          fi
+          if ! command -v python3 >/dev/null 2>&1 || ! python3 -m ensurepip --version >/dev/null 2>&1; then
+            apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-venv python3-pip >/dev/null
+          fi
+          python3 -m venv .venv
+          .venv/bin/pip install -q httpx
+          if [[ "$WITH_ZAP" == "true" ]]; then
+            .venv/bin/python scripts/sprawdz_docker_testy.py --with-zap
+          else
+            .venv/bin/python scripts/sprawdz_docker_testy.py
+          fi
+
+      - name: Zapisanie raportów DAST z kontenerów
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: raporty-docker-forgejo-${{ github.run_number }}
+          path: raporty/
+          retention-days: 7

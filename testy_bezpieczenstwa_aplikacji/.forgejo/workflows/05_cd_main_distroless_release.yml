@@ -1,0 +1,101 @@
+# ==============================================================================
+# .forgejo/workflows/05_cd_main_distroless_release.yml
+# ==============================================================================
+# Potok CD Produkcyjny na Forgejo Runnerze (TYLKO na `main` po scaleniu PR z `dev`):
+#   - Buduje produkcyjne obrazy Distroless,
+#   - Skanuje gotowe obrazy w Trivy Image (HIGH/CRITICAL),
+#   - Publikuje obrazy w Forgejo Container Registry (`:latest` oraz `:<short_sha>`),
+#   - Wdraża po SSH (klucz kodowany w Base64 + wymuszony skrypt deploy-app.sh),
+#   - Wysyła raport wdrożenia (🚀 sukces / 🚨 alarm) do Zulipa (wątek: "produkcja").
+# ==============================================================================
+
+name: 05 - CD Produkcja (Forgejo Distroless Build & Deploy)
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  publish-and-deploy:
+    name: 1. Build Distroless, Push Registry & Deploy Prod
+    runs-on: linux-amd64
+    env:
+      REGISTRY: dev.zarnecki.org
+      IMAGE_BACKEND: dev.zarnecki.org/uczelnie/devsecops-demo-backend
+      IMAGE_FRONTEND: dev.zarnecki.org/uczelnie/devsecops-demo-frontend
+    steps:
+      - name: Pobranie kodu produkcyjnego
+        uses: actions/checkout@v4
+
+      - name: Instalacja klienta Docker CLI, OpenSSH i Trivy
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io openssh-client >/dev/null
+          mkdir -p raporty
+          bash scripts/install-ci-tools.sh trivy
+
+      - name: Budowanie produkcyjnych obrazów Distroless
+        run: |
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+
+          docker build -f docker/backend.Distroless.Dockerfile \
+            -t "${IMAGE_BACKEND}:${SHORT_SHA}" -t "${IMAGE_BACKEND}:latest" .
+          docker build -f docker/frontend.Chainguard.Dockerfile \
+            -t "${IMAGE_FRONTEND}:${SHORT_SHA}" -t "${IMAGE_FRONTEND}:latest" .
+
+          docker images --format "table {{.Repository}}:{{.Tag}}\t{{.Size}}" \
+            | grep -E "REPOSITORY|devsecops-demo-" | tee raporty/image-sizes.txt
+
+      - name: Skanowanie zbudowanych obrazów Distroless (Trivy Image Gate)
+        run: |
+          .tools/bin/trivy image --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 \
+            "${IMAGE_BACKEND}:${SHORT_SHA}" | tee raporty/trivy-image-backend.txt
+          .tools/bin/trivy image --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 \
+            "${IMAGE_FRONTEND}:${SHORT_SHA}" | tee raporty/trivy-image-frontend.txt
+
+      - name: Publikacja obrazów w Forgejo Container Registry
+        if: ${{ secrets.REGISTRY_TOKEN != '' }}
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          printf "%s" "$REGISTRY_TOKEN" | docker login "$REGISTRY" -u "${{ github.actor }}" --password-stdin
+          docker push "${IMAGE_BACKEND}:${SHORT_SHA}"
+          docker push "${IMAGE_BACKEND}:latest"
+          docker push "${IMAGE_FRONTEND}:${SHORT_SHA}"
+          docker push "${IMAGE_FRONTEND}:latest"
+          docker logout "$REGISTRY"
+
+      - name: Czyszczenie lokalnych obrazów z kontenera runnera
+        if: always()
+        run: |
+          docker rmi -f \
+            "${IMAGE_BACKEND}:${SHORT_SHA}" "${IMAGE_BACKEND}:latest" \
+            "${IMAGE_FRONTEND}:${SHORT_SHA}" "${IMAGE_FRONTEND}:latest" >/dev/null 2>&1 || true
+
+      - name: Automatyczne wdrożenie na serwer produkcyjny po SSH (Base64 key)
+        if: ${{ secrets.DEPLOY_SSH_KEY_B64 != '' && secrets.DEPLOY_HOST != '' }}
+        env:
+          DEPLOY_SSH_KEY_B64: ${{ secrets.DEPLOY_SSH_KEY_B64 }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf "%s" "$DEPLOY_SSH_KEY_B64" | base64 -d > ~/.ssh/deploy_ed25519 && chmod 600 ~/.ssh/deploy_ed25519
+          printf "%s\n" "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/deploy_ed25519 \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "root@${DEPLOY_HOST}" "${SHORT_SHA}"
+
+          rm -rf ~/.ssh
+
+      - name: Zapisanie raportów obrazów produkcyjnych jako artefaktów
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: raporty-release-${{ github.run_number }}-${{ env.SHORT_SHA }}
+          path: raporty/
+          retention-days: 30

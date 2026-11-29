@@ -1,0 +1,14 @@
+# Wykluczam lokalne środowisko i raporty z kontekstu budowania Dockera —
+# dzięki temu kontekst przesyłany do demona spada z ~180 MB do kilkudziesięciu KB!
+.git/
+.venv/
+.venv-semgrep/
+.tools/
+raporty/
+dane/
+.pytest_cache/
+.ruff_cache/
+.semgrep_logs/
+__pycache__/
+*.pyc
+.env

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tablica Zgłoszeń DevSecOps — Przykład dydaktyczny</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="container">
+    <header class="hero">
+      <p class="eyebrow">Przykład szkoleniowy • FastAPI + Frontend + Testy bezpieczeństwa</p>
+      <h1>Tablica Zgłoszeń DevSecOps</h1>
+      <p class="subtitle">
+        Prosta aplikacja demonstracyjna pokazująca bezpieczne wyszukiwanie SQLite,
+        walidację Pydantic, ścisłe CSP oraz unikanie <code>innerHTML</code> po stronie klienta.
+      </p>
+      <div class="status-pill" id="api-status">Sprawdzanie połączenia z API...</div>
+    </header>
+
+    <section class="grid">
+      <article class="card">
+        <h2>Nowe zgłoszenie</h2>
+        <form id="note-form" class="stack">
+          <label>
+            Tytuł (3–120 znaków)
+            <input type="text" id="tytul" required minlength="3" maxlength="120"
+                   placeholder="Np. Weryfikacja nagłówków CORS">
+          </label>
+          <label>
+            Opis
+            <textarea id="opis" rows="3" required minlength="3" maxlength="600"
+                      placeholder="Opisz krótko zadanie lub wynik skanu bezpieczeństwa..."></textarea>
+          </label>
+          <label>
+            Priorytet
+            <select id="priorytet">
+              <option value="niski">niski</option>
+              <option value="sredni" selected>sredni</option>
+              <option value="wysoki">wysoki</option>
+            </select>
+          </label>
+          <button type="submit">Dodaj zgłoszenie</button>
+          <p class="feedback" id="form-feedback" aria-live="polite"></p>
+        </form>
+      </article>
+
+      <article class="card">
+        <div class="list-header">
+          <h2>Lista zgłoszeń</h2>
+          <form id="search-form" class="search-row">
+            <input type="search" id="szukaj-input" maxlength="80" placeholder="Filtruj (parametr LIKE)...">
+            <button type="submit">Szukaj</button>
+          </form>
+        </div>
+        <ul id="notes-list" class="notes-list"></ul>
+      </article>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

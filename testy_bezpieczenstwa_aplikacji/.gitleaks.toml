@@ -1,0 +1,13 @@
+title = "Konfiguracja Gitleaks dla Tablicy Zgłoszeń DevSecOps"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Pliki demonstracyjne i przykładowe zmienne środowiskowe"
+paths = [
+  '''^\.env\.example$''',
+  '''^backend/app/podatny_modul_demo\.py$''',
+  '''^tests/''',
+  '''^raporty/''',
+]

@@ -1,0 +1,152 @@
+# ==============================================================================
+# compose.yaml — Całościowe środowisko testowe w kontenerach Docker
+# ==============================================================================
+# Napisałem ten plik jako porównanie podejścia kontenerowego wobec skryptów
+# lokalnych: jednym poleceniem podnosisz dwuwarstwową aplikację (Nginx + FastAPI)
+# oraz izolowane kontenery ze skanerami (DAST, Trivy, Semgrep, OWASP ZAP).
+#
+# Podstawowe uruchomienie samej aplikacji (backend + frontend):
+#   docker compose up -d --build
+#
+# Uruchomienie pełnej weryfikacji automatycznej z testem DAST po HTTP:
+#   ./scripts/sprawdz_docker_testy.py
+#
+# Uruchomienie większych skanerów kontenerowych (na żądanie, profile):
+#   docker compose --profile testy run --rm dast-probe
+#   docker compose --profile skanery run --rm semgrep
+#   docker compose --profile skanery run --rm trivy
+#   docker compose --profile zap run --rm zap
+# ==============================================================================
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    environment:
+      APP_DB_PATH: /data/tablica_zgloszen.db
+      APP_ADMIN_TOKEN: ${APP_ADMIN_TOKEN:-docker-demo-token-zmien-na-wlasny-2026}
+    volumes:
+      - db_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+
+  frontend:
+    image: nginxinc/nginx-unprivileged:1.27-alpine
+    ports:
+      - "127.0.0.1:${WEB_PORT:-18080}:8080"
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+      - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 2s
+
+  # Lekki kontener testowy DAST (wykorzystuje zbudowany wcześniej obraz backendu z httpx)
+  dast-probe:
+    profiles: ["testy"]
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    user: root
+    environment:
+      TARGET_URL: http://frontend:8080
+      APP_ADMIN_TOKEN: ${APP_ADMIN_TOKEN:-docker-demo-token-zmien-na-wlasny-2026}
+    volumes:
+      - ./scripts:/app/scripts:ro
+      - ./raporty:/app/raporty
+    depends_on:
+      frontend:
+        condition: service_healthy
+    command: ["python3", "/app/scripts/test_dast_lokalny.py"]
+
+  # Skaner SAST Semgrep zamknięty w osobnym kontenerze (nie trzeba go instalować na hoście)
+  semgrep:
+    profiles: ["skanery"]
+    image: semgrep/semgrep:latest
+    working_dir: /src
+    volumes:
+      - .:/src:ro
+    command:
+      [
+        "semgrep",
+        "scan",
+        "--config",
+        ".semgrep/reguly_kursu.yml",
+        "--metrics=off",
+        "--error",
+        "backend/app/main.py",
+        "frontend/app.js",
+      ]
+
+  # Skaner Trivy w kontenerze — sprawdza zależności i konfigurację Docker/Compose
+  trivy:
+    profiles: ["skanery"]
+    image: aquasec/trivy:latest
+    working_dir: /src
+    volumes:
+      - .:/src:ro
+    command:
+      [
+        "fs",
+        "--scanners",
+        "vuln,secret,misconfig",
+        "--skip-dirs",
+        ".venv,.tools,raporty,przyklady_edukacyjne",
+        "--skip-files",
+        "backend/app/podatny_modul_demo.py,frontend/podatny_fragment_demo.js",
+        "--severity",
+        "HIGH,CRITICAL",
+        "--exit-code",
+        "1",
+        "/src",
+      ]
+
+  # Większy dynamiczny skaner OWASP ZAP (Baseline DAST) przeciw działającemu stosowi
+  zap:
+    profiles: ["zap"]
+    image: ghcr.io/zaproxy/zaproxy:stable
+    depends_on:
+      frontend:
+        condition: service_healthy
+    volumes:
+      - ./raporty:/zap/wrk:rw
+    command:
+      [
+        "zap-baseline.py",
+        "-t",
+        "http://frontend:8080",
+        "-I",
+        "-r",
+        "zap-baseline-raport.html",
+      ]
+
+volumes:
+  db_data:

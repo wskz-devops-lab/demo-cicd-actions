@@ -1,0 +1,13 @@
+# ==============================================================================
+# requirements-semgrep.txt — Odizolowane środowisko dla analizatora Semgrep
+# ==============================================================================
+# Semgrep jest rozbudowanym narzędziem SAST z własnym zestawem zależności
+# (m.in. starsze `opentelemetry-api`), które potrafi konfliktować z nowszym
+# FastAPI. Dlatego instaluję go w osobnym `.venv-semgrep` (oraz w osobnym
+# jobie/workflow CI nr 02) — to ważna lekcja higieny środowisk w automatyzacji.
+#
+# Instalacja lokalna:
+#   python3 -m venv .venv-semgrep && .venv-semgrep/bin/pip install -r requirements-semgrep.txt
+# ==============================================================================
+
+semgrep==1.187.0

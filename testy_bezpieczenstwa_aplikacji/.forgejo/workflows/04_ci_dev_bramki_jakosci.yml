@@ -1,0 +1,201 @@
+# ==============================================================================
+# .forgejo/workflows/04_ci_dev_bramki_jakosci.yml
+# ==============================================================================
+# Odpowiednik potoku CI gałęzi roboczych (`dev`, `feat/**`, `fix/**`) dla
+# własnego runnera Forgejo (`runs-on: linux-amd64` / `CT 100` na Proxmox VE):
+#   - 4 rozłączne bramki wykonywane DOKŁADNIE RAZ na commit,
+#   - Statusy przechodzą automatycznie do Pull Requesta `dev -> main`,
+#   - Zwięzła tabela wyników wysyłana na Zulip (wątek: "dev i testy").
+# ==============================================================================
+
+name: 04 - CI Gałęzi Roboczych (Forgejo Runner dev -> main)
+
+on:
+  push:
+    branches:
+      - dev
+      - "feat/**"
+      - "fix/**"
+  workflow_dispatch:
+
+jobs:
+  backend-tests:
+    name: 1a. Backend Pytest & Ruff AppSec
+    runs-on: linux-amd64
+    steps:
+      - name: Pobranie kodu
+        uses: actions/checkout@v4
+
+      - name: Przygotowanie Pythona (venv) i uruchomienie Pytest + Ruff + Bandit
+        run: |
+          if ! python3 -m venv --help >/dev/null 2>&1; then
+            apt-get update && apt-get install -y --no-install-recommends python3 python3-venv python3-pip ca-certificates curl
+          fi
+          python3 -m venv .venv
+          .venv/bin/pip install -q -r requirements-security.txt
+          .venv/bin/pytest -v
+          .venv/bin/ruff check backend/app/main.py tests/ --select E,F,S
+          .venv/bin/bandit -r backend/app/main.py -ll
+
+  frontend-and-dast:
+    name: 1b. Frontend DOM-XSS & Local DAST
+    runs-on: linux-amd64
+    steps:
+      - name: Pobranie kodu
+        uses: actions/checkout@v4
+
+      - name: Skan ujść DOM XSS i sonda DAST HTTP
+        run: |
+          if ! python3 -m venv --help >/dev/null 2>&1; then
+            apt-get update && apt-get install -y --no-install-recommends python3 python3-venv python3-pip
+          fi
+          python3 -m venv .venv
+          .venv/bin/pip install -q -r requirements-security.txt
+          .venv/bin/python scripts/sprawdz_frontend_js.py frontend/app.js
+          .venv/bin/python scripts/test_dast_lokalny.py
+
+  sast-and-secrets:
+    name: 2. SAST (Semgrep) & Secrets (Gitleaks)
+    runs-on: linux-amd64
+    steps:
+      - name: Pobranie pełnej historii Git (fetch-depth = 0)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Instalacja Semgrep oraz Gitleaks (SHA-256)
+        run: |
+          if ! python3 -m venv --help >/dev/null 2>&1; then
+            apt-get update && apt-get install -y --no-install-recommends python3 python3-venv python3-pip ca-certificates curl
+          fi
+          mkdir -p raporty
+          python3 -m venv .venv-semgrep
+          .venv-semgrep/bin/pip install -q -r requirements-semgrep.txt
+          bash scripts/install-ci-tools.sh gitleaks
+
+      - name: Semgrep SAST + Gitleaks
+        env:
+          SEMGREP_SEND_METRICS: "off"
+        run: |
+          .venv-semgrep/bin/semgrep scan \
+            --config .semgrep/reguly_kursu.yml \
+            --error \
+            backend/app/main.py frontend/app.js | tee raporty/semgrep.txt
+          .tools/bin/gitleaks detect \
+            --source=. \
+            --config=.gitleaks.toml \
+            --redact \
+            --verbose | tee raporty/gitleaks.txt
+
+      - name: Zapisanie raportów SAST i Gitleaks
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: raporty-sast-secrets-${{ github.run_number }}
+          path: raporty/
+          retention-days: 14
+
+  trivy-supply-chain:
+    name: 3. Trivy SCA, Dockerfile & SBOM
+    runs-on: linux-amd64
+    needs: [backend-tests, frontend-and-dast]
+    steps:
+      - name: Pobranie kodu
+        uses: actions/checkout@v4
+
+      - name: Trivy FS, Trivy Config (Distroless) & SBOM CycloneDX
+        run: |
+          mkdir -p raporty
+          bash scripts/install-ci-tools.sh trivy
+          .tools/bin/trivy fs --scanners vuln --severity HIGH,CRITICAL \
+            --skip-dirs .git,raporty,.tools,przyklady_edukacyjne --exit-code 1 . | tee raporty/trivy-fs.txt
+          .tools/bin/trivy config --severity HIGH,CRITICAL \
+            --skip-dirs .git,raporty,.tools --exit-code 1 . | tee raporty/trivy-config.txt
+          .tools/bin/trivy fs --format cyclonedx \
+            --skip-dirs .git,raporty,.tools,przyklady_edukacyjne . > raporty/sbom-repo.cdx.json
+
+      - name: Zapisanie raportów Trivy i SBOM
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: raporty-trivy-sbom-${{ github.run_number }}
+          path: raporty/
+          retention-days: 14
+
+  notify-zulip-dev:
+    name: 4. Powiadomienie Zulip (dev i testy)
+    runs-on: linux-amd64
+    needs: [backend-tests, frontend-and-dast, sast-and-secrets, trivy-supply-chain]
+    if: always()
+    steps:
+      - name: Wysłanie podsumowania CI do Zulipa
+        env:
+          ZULIP_SITE: ${{ secrets.ZULIP_SITE || 'https://zullip.zarnecki.org' }}
+          ZULIP_STREAM: ${{ secrets.ZULIP_STREAM || 'projekty-cicd' }}
+          ZULIP_BOT_EMAIL: ${{ secrets.ZULIP_BOT_EMAIL }}
+          ZULIP_BOT_API_KEY: ${{ secrets.ZULIP_BOT_API_KEY }}
+          R_BACKEND: ${{ needs.backend-tests.result }}
+          R_FRONTEND: ${{ needs.frontend-and-dast.result }}
+          R_SAST: ${{ needs.sast-and-secrets.result }}
+          R_TRIVY: ${{ needs.trivy-supply-chain.result }}
+          GIT_BRANCH: ${{ github.ref_name }}
+          GIT_SHA: ${{ github.sha }}
+          REPO_NAME: ${{ github.repository }}
+          RUN_NUM: ${{ github.run_number }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, base64, urllib.request, urllib.parse
+
+          email = os.environ.get("ZULIP_BOT_EMAIL", "").strip()
+          key = os.environ.get("ZULIP_BOT_API_KEY", "").strip()
+          if not (email and key):
+              raise SystemExit(0)
+
+          results = {
+              "1a. Backend Pytest & Ruff AppSec": os.environ.get("R_BACKEND", "unknown"),
+              "1b. Frontend DOM-XSS & Local DAST": os.environ.get("R_FRONTEND", "unknown"),
+              "2. SAST (Semgrep) & Gitleaks": os.environ.get("R_SAST", "unknown"),
+              "3. Trivy SCA, Dockerfile & SBOM": os.environ.get("R_TRIVY", "unknown"),
+          }
+          icon_map = {"success": "✅", "failure": "❌", "cancelled": "⚪", "skipped": "⏭️"}
+          all_ok = all(v == "success" for v in results.values())
+
+          short_sha = os.environ.get("GIT_SHA", "")[:7]
+          branch = os.environ.get("GIT_BRANCH", "dev")
+          repo = os.environ.get("REPO_NAME", "uczelnie/testy_bezpieczenstwa")
+          run_num = os.environ.get("RUN_NUM", "")
+          actor = os.environ.get("ACTOR", "student")
+          run_url = f"https://dev.zarnecki.org/{repo}/actions/runs/{run_num}"
+          compare_pr_url = f"https://dev.zarnecki.org/{repo}/compare/main...{branch}"
+
+          header = (
+              f"✅ **CI zaliczone na `{branch}`** (`{short_sha}`) — gotowe do Pull Requesta na `main`!"
+              if all_ok
+              else f"❌ **Błąd w potoku CI na `{branch}`** (`{short_sha}`) — merge do `main` zablokowany!"
+          )
+          rows = "\n".join(f"| {name} | {icon_map.get(st, '❓')} `{st}` |" for name, st in results.items())
+          footer = (
+              f"🔗 [Run #{run_num}]({run_url}) · [Utwórz PR `{branch}` → `main`]({compare_pr_url}) *(autor: `{actor}`)*"
+              if all_ok
+              else f"🔗 [Sprawdź logi błędu Run #{run_num}]({run_url}) *(autor: `{actor}`)*"
+          )
+          content = f"{header}\n\n| Bramka bezpieczeństwa / jakości | Wynik |\n| :--- | :--- |\n{rows}\n\n{footer}"
+
+          site = os.environ.get("ZULIP_SITE", "https://zullip.zarnecki.org").rstrip("/")
+          stream = os.environ.get("ZULIP_STREAM", "projekty-cicd")
+          data = urllib.parse.urlencode({
+              "type": "stream",
+              "to": stream,
+              "topic": "dev i testy",
+              "content": content,
+          }).encode()
+          auth = base64.b64encode(f"{email}:{key}".encode()).decode()
+          req = urllib.request.Request(
+              f"{site}/api/v1/messages",
+              data=data,
+              headers={"Authorization": f"Basic {auth}"},
+              method="POST",
+          )
+          urllib.request.urlopen(req, timeout=10).read()
+          PYEOF

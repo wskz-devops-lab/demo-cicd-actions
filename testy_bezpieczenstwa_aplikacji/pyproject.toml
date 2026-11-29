@@ -1,0 +1,31 @@
+# ==============================================================================
+# pyproject.toml — Wspólna konfiguracja pytest, Ruff i Bandit
+# ==============================================================================
+# Zebrałem ustawienia narzędzi w jednym miejscu, żeby lokalny terminal, hook Gita
+# oraz pipeline'y w Forgejo i GitHubie zachowywały się dokładnie tak samo.
+# ==============================================================================
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-v"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+# Włączam podstawowe reguły czystości kodu (E, F) oraz grupę S (flake8-bandit),
+# czyli wbudowane w Ruffa reguły bezpieczeństwa (słabe hashe, shell=True, SQL itp.).
+select = ["E", "F", "S"]
+# E501 pomijam przy dłuższych polskich komentarzach dydaktycznych, żeby nie zaciemniać raportu.
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# W testach używamy asercji (`assert`), co dla reguły S101 w kodzie produkcyjnym jest ostrzeżeniem.
+"tests/**" = ["S101"]
+"scripts/**" = ["S101", "S603"]
+
+[tool.bandit]
+exclude_dirs = [".venv", ".tools", "tests", "raporty"]
+skips = []

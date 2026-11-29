@@ -74,7 +74,7 @@ jobs:
 
       # KROK 5 (BONUS): Reakcja na błąd — warunek 'if: failure()' sprawia,
       # że ten krok wykona się WYŁĄCZNIE wtedy, gdy poprzedni krok zawiódł.
-      # Idealne miejsce na wysłanie alertu na Mattermost / Zulip / Discord / e-mail.
+      # Idealne miejsce na wysłanie alertu na Zulip koła lub e-mail.
       - name: 🚨 Alert w razie awarii (demo)
         if: failure()
         run: |

@@ -1,0 +1,60 @@
+# ==============================================================================
+# .github/workflows/03_docker_compose_i_dast_zap.yml
+# ==============================================================================
+# Wariant kontenerowy uruchamiany na GitHub Actions (`ubuntu-latest`), gdzie
+# demon Docker oraz Docker Compose v2 są fabrycznie gotowe do użycia.
+# Buduje pełny stos (Nginx + FastAPI), testuje go sondą HTTP oraz opcjonalnie
+# wykonuje skan OWASP ZAP Baseline.
+# ==============================================================================
+
+name: 03 - Środowisko Docker Compose + DAST (GitHub)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "docker/**"
+      - "compose.yaml"
+      - "backend/requirements.txt"
+  workflow_dispatch:
+    inputs:
+      with_zap:
+        description: "Czy uruchomić pełny skan OWASP ZAP w kontenerze"
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  docker-compose-dast:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Pobranie kodu
+        uses: actions/checkout@v4
+
+      - name: Konfiguracja Pythona 3.12 dla skryptu kontrolnego
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalacja httpx
+        run: pip install "httpx==0.29.0"
+
+      - name: Budowanie stosu Docker Compose, testy DAST i (opcjonalnie) OWASP ZAP
+        env:
+          WITH_ZAP: ${{ github.event.inputs.with_zap || 'false' }}
+        run: |
+          if [[ "$WITH_ZAP" == "true" ]]; then
+            python3 scripts/sprawdz_docker_testy.py --with-zap
+          else
+            python3 scripts/sprawdz_docker_testy.py
+          fi
+
+      - name: Zapisanie raportów DAST i ZAP jako artefaktów
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raporty-docker-github-${{ github.run_number }}
+          path: raporty/
+          retention-days: 7

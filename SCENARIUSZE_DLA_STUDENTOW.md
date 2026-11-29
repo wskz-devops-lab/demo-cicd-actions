@@ -131,7 +131,7 @@ Jeśli pipeline wygeneruje plik (np. raport HTML z testów lub zbudowany plik `.
 
 ### D. Warunek `if:` na gałąź lub status
 - `if: github.ref == 'refs/heads/main'` — krok wdrożenia (deploy) odpala się **tylko** po scaleniu do `main`, nigdy na Pull Requestach.
-- `if: failure()` — odpala się tylko przy błędzie (np. alert na Mattermost/Zulip).
+- `if: failure()` — odpala się tylko przy błędzie (np. alert na Zulip koła).
 - `if: always()` — odpala się zawsze (np. sprzątanie zasobów tymczasowych).
 
 ### E. Dlaczego w Forgejo instalowaliśmy `pytest` przez `apt-get`, a na GitHubie nie?

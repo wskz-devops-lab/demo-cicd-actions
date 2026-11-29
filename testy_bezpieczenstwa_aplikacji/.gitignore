@@ -1,0 +1,31 @@
+# Ignoruję w Gicie lokalne środowiska, pobrane binarki narzędzi, bazy testowe i wygenerowane raporty.
+# Gdybyś wypchnął .venv/ albo raporty/ do repozytorium, CI pobierałoby śmieci z Twojego dysku.
+
+.venv/
+.venv-semgrep/
+.tools/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.semgrep_logs/
+
+# Lokalne bazy danych SQLite z uruchomień aplikacji i testów
+dane/
+*.db
+*.sqlite
+*.sqlite3
+
+# Raporty generowane lokalnie oraz przez kontenery (CI wrzuca je jako artefakty)
+raporty/
+*.sarif
+trivy-report.*
+bandit-report.*
+semgrep-report.*
+zap-report.*
+
+# Lokalne pliki środowiskowe z sekretami (nigdy nie commitujemy prawdziwych haseł!)
+.env
+.env.*
+!.env.example
