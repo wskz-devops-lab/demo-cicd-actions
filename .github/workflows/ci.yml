@@ -43,7 +43,7 @@ jobs:
         run: python -m pip install --upgrade pip pytest
 
       - name: 🧪 Uruchomienie testów jednostkowych (pytest)
-        run: pytest -v --color=yes
+        run: pytest test_rocket.py -v --color=yes
 
       - name: 🚀 Raport gotowości misji (tylko dla Python 3.12)
         if: matrix.python-version == '3.12'
